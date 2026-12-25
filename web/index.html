@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>引擎聲浪模擬器</title>
+<meta name="claude:search" content="可以踩油門的引擎聲音模擬器。選一款引擎、按下發動，按住油門踏板就會即時算出排氣聲，有空檔拉轉與自動換檔行駛兩種模式。畫面是紅底白面的大轉速表，聲音由 C++ 氣體動力學模擬編譯成 WebAssembly 即時產生，沒有錄音取樣。類似 engine simulator、賽車遊戲引擎音效。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#c4122f,#3b0811);--ink:#fff;--soft:light-dark(#ffd9dc,#e9b3ba);--dial:light-dark(#fbfaf6,#17110f);--mark:light-dark(#17110f,#fbfaf6);--needle:light-dark(#c4122f,#ff4a3d);--pad:light-dark(#17110f,#17110f);--line:light-dark(#e2536a,#6d1c2a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans TC",system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+main{max-width:1180px;margin:auto;padding:clamp(16px,3vw,36px) max(4vw,16px)}
+header{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:baseline;justify-content:space-between}
+h1{font-size:clamp(26px,4vw,38px);line-height:1.1;margin:0;font-weight:700}
+#status{color:var(--soft);font-size:15px}
+#engines{display:flex;gap:8px;overflow-x:auto;padding:18px 0 14px;scrollbar-width:thin}
+button{font:inherit;color:inherit;border:0;cursor:pointer;min-height:44px;touch-action:manipulation}
+button:focus-visible,input:focus-visible,#pedal:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#engines button{flex:none;background:none;box-shadow:inset 0 0 0 1.5px var(--line);padding:6px 16px;border-radius:6px;text-align:start;line-height:1.25}
+#engines b{display:block;font:600 21px/1.15 "Barlow Condensed","Noto Sans TC",sans-serif}
+#engines span{font-size:13px;color:var(--soft)}
+#engines [aria-pressed=true]{background:#fff;color:#17110f;box-shadow:none}#engines [aria-pressed=true] span{color:#5b4a48}
+.rig{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:clamp(16px,3vw,40px);align-items:center}
+#dial{width:100%;max-width:600px;display:block;margin:auto}
+#dial text{font-family:"Barlow Condensed","Noto Sans TC",sans-serif;text-anchor:middle;fill:var(--mark)}
+.panel{display:grid;gap:14px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.seg{display:grid;grid-template-columns:1fr 1fr;box-shadow:inset 0 0 0 1.5px var(--line);border-radius:6px;overflow:hidden}
+.seg button{background:none}.seg [aria-pressed=true]{background:#fff;color:#17110f;font-weight:700}
+#start{background:#fff;color:#17110f;border-radius:6px;font-weight:700;font-size:18px;min-height:52px}
+#pedal,#brake{background:var(--pad);border-radius:10px;touch-action:none;user-select:none;-webkit-user-select:none;position:relative;overflow:hidden;cursor:pointer;color:#fff}
+.pads{display:grid;grid-template-columns:1fr 2.1fr;gap:12px;height:clamp(180px,32vh,270px)}
+#pedal{border:6px solid var(--pad)}#pedal i{position:absolute;inset:auto 0 0 0;height:0;background:#ff6a4d}
+#pedal u{position:absolute;inset:14px 18px;background:repeating-linear-gradient(#0000 0 17px,#fff3 17px 21px)}
+#pedal span,#brake span{position:absolute;inset:auto 0 12px 0;text-align:center;font-weight:700;text-shadow:0 0 6px #17110f}
+#pedal em{position:absolute;inset:12px 0 auto 0;text-align:center;font:600 30px/1 "Barlow Condensed",sans-serif;text-shadow:0 0 6px #17110f}
+#brake{height:100%;width:100%}#brake.on{background:#fff;color:#17110f}#brake.on span{text-shadow:none}
+.hint{margin:0;font-size:14px;color:var(--soft)}
+.low{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:clamp(20px,3vw,40px);border-top:1.5px solid var(--line);margin-top:clamp(20px,3vw,34px);padding-top:clamp(18px,2.5vw,28px)}
+h2{font-size:20px;margin:0 0 6px}
+.low p{margin:0 0 12px;max-width:44em}
+#fire{width:100%;display:block}#fire text{fill:var(--soft);font:14px "Barlow Condensed","Noto Sans TC",sans-serif}
+label{display:grid;grid-template-columns:5.5em 1fr;align-items:center;min-height:44px}
+input[type=range]{width:100%;accent-color:#fff;height:28px}
+@media(max-width:719px){.rig,.low{grid-template-columns:minmax(0,1fr)}#dial{max-width:380px}.pads{height:clamp(150px,26vh,220px)}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>引擎聲浪模擬器</h1><div id="status" role="status">按「發動」開始，建議戴耳機</div></header>
+<div id="engines" role="group" aria-label="選擇引擎"></div>
+<div class="rig">
+  <svg id="dial" viewBox="0 0 600 600" role="img" aria-label="轉速表"></svg>
+  <div class="panel">
+    <button id="start">發動</button>
+    <div class="seg" role="group" aria-label="模式"><button id="mN" aria-pressed="true">空檔拉轉</button><button id="mD" aria-pressed="false">上路行駛</button></div>
+    <div class="pads">
+      <button id="brake"><span>煞車</span></button>
+      <div id="pedal" tabindex="0" role="slider" aria-label="油門" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i><u></u><em>0%</em><span>油門</span></div>
+    </div>
+    <p class="hint">按住油門，手指越往上踩越深。鍵盤：空白鍵全油門，↑ 半油門，↓ 煞車。</p>
+  </div>
+</div>
+<div class="low">
+  <section><h2 id="why">點火順序</h2><p id="blurb"></p><svg id="fire" role="img" aria-label="各排氣集管在 720 度循環中的點火時刻"></svg></section>
+  <section id="mix"><h2>混音</h2>
+    <label for="x0">排氣<input id="x0" type="range" min="0" max="2" step="0.05" value="1"></label>
+    <label for="x1">進氣<input id="x1" type="range" min="0" max="8" step="0.1" value="1"></label>
+    <label for="x2">機械<input id="x2" type="range" min="0" max="4" step="0.05" value="1"></label>
+    <label for="x3">空間感<input id="x3" type="range" min="0" max="3" step="0.05" value="1"></label>
+  </section>
+</div>
+</main>
+<script src="engine-wasm.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const ENGINES = [ // 順序與 src/presets.cpp 相同；數值規格由 WASM 提供
+  ['十字曲軸 V8', '美式肌肉車', '兩排氣缸各自的點火間隔是 180、270、180、90 度，忽長忽短。單獨聽一支尾管，脈衝成雙成對地跑出來，這就是美式 V8 的咕嚕聲。'],
+  ['平面曲軸 V8', '義式超跑', '同樣八缸，但每排固定每 180 度點火一次，像兩顆高轉四缸並排。沒有咕嚕聲，換來一路拉到 9000 轉的尖銳聲線。'],
+  ['直列四缸', '高轉自然進氣', '四缸共用一支集管，每 180 度一次脈衝，節奏平均。2000 轉以下悶，過 6000 轉後變成金屬感的嘶吼。'],
+  ['直列六缸', '德系跑車', '前三缸與後三缸各走一支管，每支 240 度一次，合起來每 120 度一次，聽起來平順綿密。'],
+  ['V 型雙缸', '美式巡航機車', '兩缸共用一個曲柄銷，間隔 405 度與 315 度，永遠差一點點。怠速時一長一短的拍子就是這樣來的。'],
+  ['V12', '旗艦超跑', '每 60 度點火一次，脈衝密到聽不出單顆，只剩下連續的高音。四組三缸集管再兩兩匯合。'],
+  ['賽車 V10', '18000 轉直通排氣', '五缸一組直通短管，沒有消音器。到 17000 轉時每秒點火超過 1400 次，點火頻率本身就是你聽到的尖嘯。'],
+];
+
+// ---- DSP 核心：worklet 與備援模式共用同一段程式 ----
+function core(bytes) {
+  const mod = new WebAssembly.Module(bytes), imp = {};
+  for (const i of WebAssembly.Module.imports(mod)) (imp[i.module] ??= {})[i.name] = () => 0;
+  const x = new WebAssembly.Instance(mod, imp).exports;
+  x._initialize?.();
+  const f = (p, n) => new Float32Array(x.memory.buffer, p, n);
+  const c = {pedal: 0, gear: 0, brake: 0, ign: 1};
+  let fade = 0, rate = 48000;
+  return {
+    x, c,
+    spec: i => Array.from(f(x.es_spec(i), 64)),
+    make(i, sr) { rate = sr; x.es_create(i, sr, 1 + Math.floor(Math.random() * 1e6)); fade = 0; },
+    mix: m => x.es_mix(...m),
+    run(L, R) {
+      const n = L.length;
+      x.es_render(c.pedal, c.gear, c.brake, c.ign, n);
+      L.set(f(x.es_left(), n)); R.set(f(x.es_right(), n));
+      if (fade < 1) for (let k = 0; k < n; k++) { fade = Math.min(1, fade + 4 / rate); L[k] *= fade * fade; R[k] *= fade * fade; }
+    },
+    state: () => Array.from(f(x.es_state(), 8)),
+  };
+}
+const WORKLET = `const core=${core};
+registerProcessor('engine',class extends AudioWorkletProcessor{
+  constructor(o){super();const q=o.processorOptions;this.e=core(q.bytes);this.e.make(q.engine,sampleRate);this.e.mix(q.mix);Object.assign(this.e.c,q.ctl);this.n=0;this.busy=0;
+    this.port.onmessage=({data:d})=>{if(d.ctl)Object.assign(this.e.c,d.ctl);if(d.mix)this.e.mix(d.mix);if(d.engine!=null){this.e.make(d.engine,sampleRate);this.e.mix(d.mixNow);}if(d.stop)this.dead=1}}
+  process(_,out){if(this.dead)return false;const t=Date.now(),[L,R]=out[0];this.e.run(L,R||L);this.busy+=Date.now()-t;
+    if(++this.n%5===0)this.port.postMessage({s:this.e.state()});
+    if(this.n===750){this.port.postMessage({load:this.busy/(750*L.length/sampleRate*1e3)});this.n=0;this.busy=0}
+    return true}});`;
+
+const bytes = Uint8Array.from(atob(window.ENGINE_WASM), c => c.charCodeAt(0));
+const local = core(bytes);
+const specs = ENGINES.map((_, i) => { const s = local.spec(i), n = s[3];
+  return {idle: s[0], red: s[1], litre: s[2], cyl: n, fire: Array.from({length: n}, (_, k) => [s[4 + 2 * k], s[5 + 2 * k]])}; });
+
+let cur = 0, drive = false, on = false, ctx = null, node = null, rate = 0, st = [0, 0, 0, 0, 101, 0, 0, 0], shown = 0;
+const ctl = {pedal: 0, gear: 0, brake: 0, ign: 1};
+const mixNow = () => [0, 1, 2, 3].map(i => +$('x' + i).value);
+let post = () => {};
+const say = t => { $('status').textContent = t; };
+
+// ---- 轉速表 ----
+const P = (r, a) => { a = (a - 90) * Math.PI / 180; return [300 + r * Math.cos(a), 300 + r * Math.sin(a)]; };
+const angle = (rpm, max) => -132 + 264 * Math.min(rpm / max, 1.02);
+const arc = (r, a, b) => `M${P(r, a)}A${r} ${r} 0 ${b - a > 180 ? 1 : 0} 1 ${P(r, b)}`;
+let dialMax = 8000;
+function drawDial() {
+  const s = specs[cur], step = s.red > 12000 ? 2000 : 1000;
+  dialMax = Math.ceil(s.red * 1.08 / step) * step;
+  let h = `<circle cx="300" cy="300" r="290" fill="#17110f"/><circle cx="300" cy="300" r="276" fill="var(--dial)"/>
+    <path d="${arc(247, angle(s.red, dialMax), 132)}" fill="none" stroke="var(--needle)" stroke-width="26"/>`;
+  const fine = step / 5;
+  for (let r = 0; r <= dialMax; r += fine) {
+    const big = r % step === 0, a = angle(r, dialMax);
+    h += `<path d="M${P(262, a)}L${P(big ? 226 : 246, a)}" stroke="var(--mark)" stroke-width="${big ? 7 : 2.5}"/>`;
+    if (big) { const [x, y] = P(190, a); h += `<text x="${x}" y="${y + 17}" font-size="50" font-weight="600">${r / 1000}</text>`; }
+  }
+  h += `<text x="300" y="196" font-size="22" font-weight="500">x1000 轉/分</text>
+    <text x="300" y="440" font-size="78" font-weight="700" id="gear">N</text>
+    <text x="300" y="474" font-size="24" font-weight="500" id="kmh">0 km/h</text>
+    <text x="300" y="528" font-size="24" font-weight="600" id="rpmT">0 rpm</text>
+    <g id="needle"><path d="M292 340L297 66h6L308 340z" fill="var(--needle)"/></g><circle cx="300" cy="300" r="30" fill="#17110f"/><circle cx="300" cy="300" r="11" fill="#6b5f5b"/>`;
+  $('dial').innerHTML = h;
+}
+
+// ---- 點火間隔圖 ----
+function drawFire() {
+  const s = specs[cur], rows = Math.max(...s.fire.map(f => f[1])) + 1, W = $('fire').clientWidth || 500, rh = 34, H = rows * rh + 26, x0 = 56, w = W - x0 - 14;
+  let h = '';
+  for (let r = 0; r < rows; r++) {
+    const y = r * rh + 20;
+    h += `<text x="0" y="${y + 5}">集管 ${r + 1}</text><path d="M${x0} ${y}H${x0 + w}" stroke="var(--line)" stroke-width="2"/>`;
+    for (const [d, c] of s.fire) if (c === r) h += `<circle cx="${x0 + d / 720 * w}" cy="${y}" r="9" fill="#fff"/>`;
+  }
+  for (const d of [0, 180, 360, 540, 720]) h += `<text x="${x0 + d / 720 * w}" y="${H - 4}" text-anchor="${d === 720 ? 'end' : d ? 'middle' : 'start'}">${d}°</text>`;
+  $('fire').setAttribute('viewBox', `0 0 ${W} ${H}`); $('fire').setAttribute('height', H);
+  $('fire').innerHTML = h;
+}
+
+function pick(i) {
+  cur = i;
+  document.querySelectorAll('#engines button').forEach((b, k) => b.setAttribute('aria-pressed', k === i));
+  $('why').textContent = `${ENGINES[i][0]}為什麼是這個聲音`;
+  $('blurb').textContent = ENGINES[i][2];
+  drawDial(); drawFire();
+  try { localStorage.setItem('engine', i); } catch {}
+  if (on) post({engine: i, mixNow: mixNow()});
+}
+$('engines').innerHTML = ENGINES.map((e, i) => `<button data-i="${i}"><b>${e[0]}</b><span>${specs[i].litre.toFixed(1)}L，${e[1]}</span></button>`).join('');
+$('engines').onclick = e => { const b = e.target.closest('button'); if (b) pick(+b.dataset.i); };
+
+// ---- 音訊 ----
+let speed = 0;
+function measure() { // 試跑最吃力的 V8，取最快一批：剛載入時 WASM 尚未最佳化，前幾批會偏慢
+  const L = new Float32Array(128), R = new Float32Array(128), t0 = performance.now();
+  local.make(0, 48000); local.c.pedal = 1;
+  while (performance.now() - t0 < 350) {
+    const t = performance.now(); for (let i = 0; i < 10; i++) local.run(L, R);
+    speed = Math.max(speed, 1280 / 48 / (performance.now() - t));
+  }
+  local.c.pedal = 0;
+}
+function chooseRate() { if (!speed) measure(); return speed > 1.8 ? 48000 : speed > 0.8 ? 32000 : 24000; }
+setTimeout(() => { if (!speed && !on) measure(); }, 400);
+async function open(sr) {
+  rate = sr;
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+  ctx = new (window.AudioContext || window.webkitAudioContext)({sampleRate: sr, latencyHint: 'interactive'});
+  ctx.resume();
+  try {
+    const url = URL.createObjectURL(new Blob([WORKLET], {type: 'text/javascript'}));
+    await ctx.audioWorklet.addModule(url);
+    node = new AudioWorkletNode(ctx, 'engine', {numberOfInputs: 0, outputChannelCount: [2], processorOptions: {bytes, engine: cur, mix: mixNow(), ctl}});
+    node.port.onmessage = ({data: d}) => {
+      if (d.s) st = d.s;
+      if (d.load > 0.85 && rate > 24000 && on) { say('裝置有點吃力，已降低取樣率'); restart(rate > 32000 ? 32000 : 24000); }
+    };
+    node.onprocessorerror = () => say('音訊核心發生錯誤，請重新整理');
+    const n = node; post = m => n.port.postMessage(m);
+  } catch (err) { // 沒有 AudioWorklet：改在主執行緒算
+    local.make(cur, ctx.sampleRate); local.mix(mixNow()); Object.assign(local.c, ctl);
+    node = ctx.createScriptProcessor(1024, 0, 2);
+    node.onaudioprocess = e => { local.run(e.outputBuffer.getChannelData(0), e.outputBuffer.getChannelData(1)); st = local.state(); };
+    post = d => { if (d.ctl) Object.assign(local.c, d.ctl); if (d.mix) local.mix(d.mix); if (d.engine != null) { local.make(d.engine, ctx.sampleRate); local.mix(d.mixNow); } };
+  }
+  node.connect(ctx.destination);
+}
+async function close() { const c = ctx, n = node; ctx = node = null; post({stop: 1}); post = () => {}; n?.disconnect(); await c?.close(); }
+async function restart(sr) { await close(); await open(sr); }
+let offTimer = 0;
+$('start').onclick = async () => {
+  if (!on) {
+    on = true; $('start').textContent = '熄火'; clearTimeout(offTimer); ctl.ign = 1;
+    if (ctx) await close();
+    await open(rate || chooseRate());
+    say(rate < 48000 ? `運轉中，${rate / 1000} kHz 省電模式` : '運轉中');
+  } else {
+    on = false; ctl.ign = 0; post({ctl}); $('start').textContent = '發動'; say('已熄火');
+    offTimer = setTimeout(() => { close(); st = [0, 0, 0, 0, 101, 0, 0, 0]; }, 3000);
+  }
+};
+
+// ---- 操控 ----
+function setPedal(v) {
+  ctl.pedal = v; post({ctl});
+  const p = $('pedal'); p.querySelector('i').style.height = v * 100 + '%'; p.querySelector('em').textContent = Math.round(v * 100) + '%';
+  p.setAttribute('aria-valuenow', Math.round(v * 100));
+}
+const pd = $('pedal');
+const fromY = e => { const r = pd.getBoundingClientRect(); return Math.max(0.08, Math.min(1, (r.bottom - e.clientY) / r.height * 1.15)); };
+pd.onpointerdown = e => { pd.setPointerCapture(e.pointerId); setPedal(fromY(e)); };
+pd.onpointermove = e => { if (pd.hasPointerCapture(e.pointerId)) setPedal(fromY(e)); };
+pd.onpointerup = pd.onpointercancel = pd.onlostpointercapture = () => setPedal(0);
+pd.oncontextmenu = e => e.preventDefault();
+function setBrake(v) { ctl.brake = v; post({ctl}); $('brake').classList.toggle('on', v > 0); }
+const bk = $('brake');
+bk.onpointerdown = e => { bk.setPointerCapture(e.pointerId); setBrake(1); };
+bk.onpointerup = bk.onpointercancel = bk.onlostpointercapture = () => setBrake(0);
+bk.oncontextmenu = e => e.preventDefault();
+const KEYS = {' ': 1, ArrowUp: 0.5};
+addEventListener('keydown', e => {
+  if (/BUTTON|INPUT/.test(e.target.tagName) && e.target.id !== 'pedal' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp' || e.target.type === 'range' || e.metaKey || e.ctrlKey) return;
+  if (KEYS[e.key]) { e.preventDefault(); if (!e.repeat) setPedal(KEYS[e.key]); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); if (!e.repeat) setBrake(1); }
+});
+addEventListener('keyup', e => { if (KEYS[e.key]) setPedal(0); else if (e.key === 'ArrowDown') setBrake(0); });
+addEventListener('blur', () => { setPedal(0); setBrake(0); });
+function mode(d) { drive = d; ctl.gear = d ? 1 : 0; post({ctl}); $('mN').setAttribute('aria-pressed', !d); $('mD').setAttribute('aria-pressed', d); }
+$('mN').onclick = () => mode(false);
+$('mD').onclick = () => mode(true);
+// 滑鼠或觸控點過按鈕後交還焦點，否則接著按空白鍵催油會變成再按一次按鈕
+addEventListener('click', e => { if (e.detail > 0) e.target.closest('button')?.blur(); });
+$('mix').oninput = () => post({mix: mixNow()});
+
+function frame() {
+  const rpm = st[0] || 0; shown += (rpm - shown) * 0.45;
+  $('needle').setAttribute('transform', `rotate(${angle(shown, dialMax)} 300 300)`);
+  $('rpmT').textContent = `${Math.round(shown / 10) * 10} rpm`;
+  $('gear').textContent = st[2] > 0 ? st[2] : 'N';
+  $('kmh').textContent = `${Math.round(st[1])} km/h`;
+  requestAnimationFrame(frame);
+}
+let saved = 0; try { saved = +localStorage.getItem('engine') || 0; } catch {}
+pick(Math.min(saved, ENGINES.length - 1));
+{ const box = $('engines'), b = box.children[cur]; box.scrollLeft = b.offsetLeft - box.offsetLeft - 16; }
+const ro = new ResizeObserver(drawFire); ro.observe($('fire'));
+frame();
+}
+</script>
+</body>
+</html>
